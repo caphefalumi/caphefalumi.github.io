@@ -69,6 +69,8 @@ button:disabled { cursor: default; }
     h1 { font-size: clamp(2.25rem, min(4.6vw, 8.4svh), 7rem); line-height: 1.04; letter-spacing: -0.026em; }
     .turn::before { content: "\a"; white-space: pre; } /* the city starts the second line */
     p { max-width: 25ch; margin-top: 1.4rem; font-size: clamp(1.125rem, 1.4vw, 1.4rem); line-height: 1.42; }
+    a { pointer-events: auto; text-decoration: underline 1px #9aa3a9; text-underline-offset: 0.16em; }
+    a:hover { text-decoration-color: currentColor; }
   }
   .hero-actions { bottom: clamp(1.25rem, 4.6%, 3rem); display: flex; gap: 0.6rem; }
   .hero-pause {
@@ -268,6 +270,8 @@ button:disabled { cursor: default; }
     ol { grid-column: 6 / -1; }
     li { display: grid; grid-template-columns: 12.5rem minmax(0, 1fr); gap: 0.2rem 1.5rem; align-items: baseline; padding-bottom: 2rem; }
     h3 { font-size: 1.375rem; font-weight: 550; line-height: 1.3; letter-spacing: -0.008em; } h3 + p { max-width: 54ch; margin-top: 0.35rem; }
+    a { text-decoration: underline 1px #9aa3a9; text-underline-offset: 0.16em; }
+    a:hover { text-decoration-color: currentColor; }
     dl { grid-column: 6 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.5rem var(--gap); margin-top: 1.5rem; padding-top: 2rem; border-top: 1px solid var(--line); }
     dt { font-weight: 600; } dd { margin-top: 0.4rem; }
   }

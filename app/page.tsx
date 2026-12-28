@@ -24,7 +24,7 @@ export default function Page() {
             <h2 className="title">VoocHealth counts your reps from the wrist</h2>
             <div className="text">
               <p className="lead">It’s a fitness app for your phone and a Huawei watch. It also plans your workouts, times your rests and reads the barcode on your instant noodles.</p>
-              <p className="lead">Five of us are building it. I trained the network that counts your reps.</p>
+              <p className="lead">Five of us are building it.</p>
               <p><a className="link" href="https://github.com/caphefalumi/huawei-fitwear">See the app’s code</a></p>
             </div>
           </div>
@@ -80,7 +80,7 @@ export default function Page() {
             {smaller.map((p) => (
               <li key={p.name}>
                 <h3>{p.href ? <a href={p.href}>{p.name}</a> : p.name}</h3>
-                <p>{p.what}</p>
+                <p>{p.what}{p.repo && <> <a href={p.repo}>See the code</a></>}</p>
                 <p className="note">{p.made}</p>
               </li>
             ))}
@@ -90,7 +90,7 @@ export default function Page() {
         <section id="experience" className="wrap grid12 path">
           <h2 className="title">Experience</h2>
           <ol>
-            {path.map((j) => <li key={j.what}><p className="note">{j.when}</p><div><h3>{j.what}</h3>{j.more && <p>{j.more}</p>}</div></li>)}
+            {path.map((j) => <li key={j.what}><p className="note">{j.when}</p><div><h3>{j.href ? <a href={j.href}>{j.what}</a> : j.what}</h3>{j.more && <p>{j.more}</p>}</div></li>)}
           </ol>
           <dl>{tools.map((t) => <div key={t.name}><dt>{t.name}</dt><dd>{t.list}</dd></div>)}</dl>
         </section>

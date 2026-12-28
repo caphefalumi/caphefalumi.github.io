@@ -76,7 +76,7 @@ export function Hero() {
 
       <div className="hero-words" inert={playing}>
         <h1>I’m Toan, a&nbsp;software <span>developer <span className="turn">in</span></span> Ho&nbsp;Chi&nbsp;Minh&nbsp;City</h1>
-        <p>This is the chess engine I wrote in my first semester, playing itself from Morphy’s Opera Game (1858). Take over and it plays you.</p>
+        <p>This is <a href="https://github.com/caphefalumi/Chess">the chess engine</a> I wrote in my first semester, playing itself from Morphy’s Opera Game (1858). Take over and it plays you.</p>
       </div>
       <div className="hero-actions" inert={playing}>
         <button ref={start} type="button" className="button" onClick={sit}>Play white</button>
