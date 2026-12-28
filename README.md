@@ -1,10 +1,17 @@
-# Portfolio
+# caphefalumi.github.io
 
-A plain static site: no build step and no dependencies to install. Open `index.html`, or serve the folder.
+My portfolio. Next.js (static export), React, Tailwind CSS and Motion.
 
-- `page.js`: projects, jobs and the numbers in the chart. Edit these lists to update the site.
-- `index.html`: the rest of the text.
-- `watch.js`: the rep counter in the hero.
-- `chess.js`: the 2024 Ruby engine rebuilt in JavaScript, and the board. `vendor/chess.js` supplies the rules (BSD-2).
-- `style.css`: green is the page, pink only ever means "not sure".
-- `tests/check.js`: run `node tests/check.js`.
+```bash
+bun install
+bun dev        # http://localhost:3000
+bun test       # rep counter and chess engine
+bun run build  # static files in out/
+```
+
+Every push to `main` is linted, tested, built and deployed by GitHub Actions.
+
+- `lib/content.ts`: jobs, smaller projects, skills and the intro text
+- `app/page.tsx`: the four large projects
+- `lib/engine.ts`: my 2024 Ruby chess engine in TypeScript
+- `lib/rep-counter.ts`: the counter behind the watch demo
