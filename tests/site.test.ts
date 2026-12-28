@@ -34,9 +34,9 @@ describe("the chess engine", () => {
 });
 
 describe("the opening position", () => {
-  test("was reached by the engine playing itself", () => {
+  test("is Morphy’s Opera Game (1858) after 12... Rd8", () => {
     const game = new Chess();
-    for (const m of "e4 d6 Ne2 Nf6 Nbc3 e5 d4 exd4 Nxd4 Nbd7 g4 Nb6 Bb5+ Ke7 Be3 g6 O-O a5 Bf4 a4 Rc1 h6 Qe2 Bg7".split(" ")) game.move(m);
+    for (const m of "e4 e5 Nf3 d6 d4 Bg4 dxe5 Bxf3 Qxf3 dxe5 Bc4 Nf6 Qb3 Qe7 Nc3 c6 Bg5 b5 Nxb5 cxb5 Bxb5+ Nbd7 O-O-O Rd8".split(" ")) game.move(m);
     expect(game.fen()).toBe(OPENING);
   });
 });

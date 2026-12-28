@@ -5,8 +5,8 @@ import { Chess, type Move, type Square } from "chess.js";
 import type { Answer, Question } from "@/lib/chess/worker";
 import type { BoardScene, Step } from "./scene";
 
-/** Reached by the engine playing itself: 24 half-moves in, White to move. The still shows it too. */
-export const OPENING = "r1bq3r/1pp1kpb1/1n1p1npp/1B6/p2NPBP1/2N5/PPP1QP1P/2R2RK1 w - - 2 13";
+/** Paul Morphy vs. Duke Karl & Count Isouard (Paris, 1858) after 12... Rd8, White to move. The still shows it too. */
+export const OPENING = "3rkb1r/p2nqppp/5n2/1B2p1B1/4P3/1Q6/PPP2PPP/2KR3R w k - 3 13";
 const LONGEST_SHOW = 90; // half-moves, then a new game
 /** How long a move takes, in milliseconds. The show is calm. A visitor should never have to wait for it. */
 const TIME = { show: 720, visitor: 380, reply: 520 };
@@ -141,10 +141,10 @@ export class Table {
       if (this.game.isGameOver() || this.game.moveNumber() * 2 > LONGEST_SHOW) {
         await wait(2400);
         if (!on()) return;
-        this.game.reset();
+        this.game.load(OPENING);
         this.set({ last: null });
         this.mark();
-        if (this.away()) this.behind = true; else void this.scene?.reset();
+        if (this.away()) this.behind = true; else void this.scene?.setUp(OPENING, this.calm ? 0 : 1200);
         await wait(1800);
         continue;
       }
@@ -187,7 +187,7 @@ export class Table {
 
   async leave() {
     const turn = ++this.turn;
-    if (this.game.isGameOver()) { this.game.reset(); this.scene?.reset(this.calm ? 0 : 1100); }
+    if (this.game.isGameOver()) { this.game.load(OPENING); this.scene?.setUp(OPENING, this.calm ? 0 : 1100); }
     this.focus = null;
     this.set({ phase: this.scene ? "show" : "still", paused: false, thinking: false, from: null, targets: [], last: null, thought: "" });
     this.mark();
