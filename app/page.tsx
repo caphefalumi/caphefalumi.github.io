@@ -1,93 +1,101 @@
-import { ChessTile } from "@/components/chess-tile";
-import { Footer } from "@/components/footer";
-import { Hero } from "@/components/hero";
-import { Statement } from "@/components/statement";
-import { TerminalTile } from "@/components/terminal-tile";
-import { Tile } from "@/components/tile";
-import { VoocTile } from "@/components/vooc-tile";
-import { jobs, more, statement, tools } from "@/lib/content";
+import { Hero } from "@/components/board/hero";
+import { Closing } from "@/components/closing";
+import { GasRule } from "@/components/gas-rule";
+import { PaceChart } from "@/components/pace-chart";
+import { Pool } from "@/components/pool";
+import { Squats } from "@/components/squats";
+import { Terminal } from "@/components/terminal";
+import { path, smaller, tools } from "@/lib/content";
+
+const SCREENS = [
+  { file: "history", alt: "Workout history: three of three planned sessions this week, and sets by muscle group" },
+  { file: "rest", alt: "Rest timer at two minutes, with the next barbell squat set below" },
+  { file: "coach", alt: "The AI coach suggests a light mobility session, with a button to use it" },
+  { file: "noodles", alt: "A scanned pack of Hảo Hảo instant noodles with its nutrition facts" },
+];
 
 export default function Page() {
   return (
     <>
       <Hero />
       <main>
-        <Statement text={statement} />
-
-        <section id="work" className="shell grid scroll-mt-10 grid-cols-1 gap-x-6 gap-y-16 lg:grid-cols-12 lg:gap-y-24">
-          <h2 className="sr-only">Selected work</h2>
-
-          <Tile className="lg:col-span-12" name="VoocHealth" year="2026" href="https://github.com/caphefalumi/huawei-fitwear" media={<VoocTile />}>
-            A fitness app for HarmonyOS watches and phones, built by a team of five. I trained the neural network that
-            counts your reps from the wrist. Slow sets used to fool it: at five seconds a rep, it miscounted 53% of them by
-            more than one. After I retuned it, 11%, measured on workouts slowed down by computer.
-          </Tile>
-
-          <Tile className="lg:col-span-7" name="Canvas-CLI" year="2025" href="https://www.npmjs.com/package/canvaslms-cli" fluid media={<TerminalTile />}>
-            My university’s course site, from the terminal. Check grades, download every file, submit work. Installed more
-            than 8,300 times from npm.
-          </Tile>
-
-          <Tile
-            className="lg:col-span-5"
-            name="Smart home"
-            year="2025"
-            href="https://github.com/caphefalumi/smart-home"
-            media={
-              <a href="https://youtu.be/VcMubtFll-w" className="group block h-full overflow-hidden bg-[#c9d6e8] pt-[14%] pl-[10%]" aria-label="Watch the smart home demo on YouTube">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src="/smart-home.webp" width={930} height={690} alt="Dashboard showing light, gas, soil moisture, water and infrared readings" loading="lazy" className="h-full w-full rounded-tl-xl object-cover object-left-top shadow-2xl shadow-[#5b7190]/50 transition-transform duration-500 ease-out-strong group-hover:-translate-x-1.5 group-hover:-translate-y-1.5" />
-              </a>
-            }
-          >
-            Five sensors, lights, fans and buzzers on an Arduino, with a Go server and automation rules you write yourself.
-          </Tile>
-
-          <Tile id="chess" className="lg:col-span-12" name="A chess engine" year="2024" href="https://github.com/caphefalumi/Chess" media={<ChessTile />}>
-            I wrote this in Ruby in my first semester. Here it runs in your browser, rebuilt with the same piece values,
-            position tables and search depth. It thinks two half-moves ahead, so you can set traps.
-          </Tile>
+        <section id="work" className="vooc">
+          <div className="wrap grid12">
+            <h2 className="title">VoocHealth counts your reps from the wrist</h2>
+            <div className="text">
+              <p className="lead">It’s a fitness app for your phone and a Huawei watch. It also plans your workouts, times your rests and reads the barcode on your instant noodles.</p>
+              <p className="lead">Five of us are building it. I trained the network that counts your reps.</p>
+              <p><a className="link" href="https://github.com/caphefalumi/huawei-fitwear">See the app’s code</a></p>
+            </div>
+          </div>
+          <ul className="screens" tabIndex={0} aria-label="Four screens of the app">
+            {SCREENS.map((s) => <li key={s.file}><img src={`/vooc/${s.file}.webp`} width={660} height={1467} alt={s.alt} loading="lazy" decoding="async" /></li>)}
+          </ul>
         </section>
 
-        <section className="shell mt-28 lg:mt-44">
-          <h2 className="text-4xl font-semibold tracking-[-0.035em] sm:text-5xl">More things I’ve built</h2>
-          <ul className="mt-10 border-t border-line">
-            {more.map((p) => (
-              <li key={p.name} className="grid gap-x-6 gap-y-1 border-b border-line py-6 lg:grid-cols-12 lg:items-baseline">
-                <h3 className="text-xl font-semibold tracking-[-0.02em] lg:col-span-4">
-                  {p.href ? <a className="link" href={p.href}>{p.name}</a> : p.name}
-                </h3>
-                <p className="text-ink/85 lg:col-span-5">{p.what}</p>
-                <p className="text-soft lg:col-span-3 lg:text-right">{p.with}</p>
+        <Squats />
+
+        <section className="wrap grid12 slow">
+          <div className="text">
+            <h2 className="title">Slow reps fooled it</h2>
+            <p className="lead">At five seconds a rep, it used to miscount more than half of the sets. I trained it again on slowed-down recordings, and now it’s one in nine.</p>
+            <p className="lead">At normal pace it got slightly worse: 1% of sets instead of 0.5%.</p>
+            <p><a className="link" href="https://github.com/caphefalumi/imu-repnet">See the network’s code</a></p>
+          </div>
+          <PaceChart />
+        </section>
+
+        <section className="cli">
+          <Terminal />
+          <div className="text">
+            <h2 className="title">My university in a terminal</h2>
+            <p className="lead">Canvas is the site where Swinburne keeps its courses. Canvas-CLI downloads a whole one with a single command, lists what’s due and adds up your marks. It’s been downloaded more than 8,300 times.</p>
+            <p className="links"><a className="link" href="https://github.com/caphefalumi/Canvas-CLI">See the code</a><a className="link" href="https://www.npmjs.com/package/canvaslms-cli">See it on npm</a></p>
+            <p className="note">Real output, sample student.</p>
+          </div>
+        </section>
+
+        <section className="home">
+          <div className="wrap">
+            <GasRule />
+            <div className="below">
+              <p className="lead">That’s a rule from the smart home I built: five sensors on an Arduino, a Go server and a dashboard where you write rules like this one.</p>
+              <p className="links"><a className="link" href="https://youtu.be/VcMubtFll-w">Watch the demo</a><a className="link" href="https://github.com/caphefalumi/smart-home">See the code</a></p>
+            </div>
+          </div>
+        </section>
+
+        <section className="wrap grid12 work-pool">
+          <div className="text">
+            <h2 className="title">The database ran out of connections</h2>
+            <p className="lead">As an intern at AutoMATE, I worked on a booking system for 3,000 sales reps in Germany. In a traffic spike, every new server opened its own connections until PostgreSQL refused them and the API crashed.</p>
+            <p className="lead">I put PgBouncer in between, so all the servers share a few. Try it both ways.</p>
+          </div>
+          <Pool />
+        </section>
+
+        <section className="wrap smaller">
+          <h2 className="title">Smaller things I’ve built</h2>
+          <ul>
+            {smaller.map((p) => (
+              <li key={p.name}>
+                <h3>{p.href ? <a href={p.href}>{p.name}</a> : p.name}</h3>
+                <p>{p.what}</p>
+                <p className="note">{p.made}</p>
               </li>
             ))}
           </ul>
         </section>
 
-        <section id="about" className="shell mt-28 grid scroll-mt-10 gap-x-6 gap-y-10 pb-28 lg:mt-44 lg:grid-cols-12 lg:pb-44">
-          <h2 className="text-4xl font-semibold tracking-[-0.035em] sm:text-5xl lg:col-span-4">Experience</h2>
-          <div className="lg:col-span-8">
-            <ol className="border-t border-line">
-              {jobs.map((j) => (
-                <li key={j.what} className="grid gap-x-6 gap-y-1 border-b border-line py-6 sm:grid-cols-[1fr_auto]">
-                  <h3 className="text-xl font-semibold tracking-[-0.02em]">{j.what}</h3>
-                  <p className="row-start-1 text-soft sm:row-auto sm:text-right">{j.when}</p>
-                  <p className="max-w-[60ch] text-ink/85 sm:col-span-2">{j.more}</p>
-                </li>
-              ))}
-            </ol>
-            <dl className="mt-14 grid gap-8 sm:grid-cols-3">
-              {tools.map((t) => (
-                <div key={t.name}>
-                  <dt className="font-semibold">{t.name}</dt>
-                  <dd className="mt-2 text-ink/85">{t.list}</dd>
-                </div>
-              ))}
-            </dl>
-          </div>
+        <section id="experience" className="wrap grid12 path">
+          <h2 className="title">Experience</h2>
+          <ol>
+            {path.map((j) => <li key={j.what}><p className="note">{j.when}</p><div><h3>{j.what}</h3>{j.more && <p>{j.more}</p>}</div></li>)}
+          </ol>
+          <dl>{tools.map((t) => <div key={t.name}><dt>{t.name}</dt><dd>{t.list}</dd></div>)}</dl>
         </section>
       </main>
-      <Footer />
+      <Closing />
     </>
   );
 }

@@ -13,6 +13,8 @@ const eslintConfig = defineConfig([
     "build/**",
     "next-env.d.ts",
   ]),
+  // A static export has no image server, so next/image would add nothing here.
+  { rules: { "@next/next/no-img-element": "off" } },
 ]);
 
 export default eslintConfig;

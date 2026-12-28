@@ -1,35 +1,66 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
 import { Chess } from "chess.js";
-import { bestMove } from "../lib/engine";
-import { RepCounter } from "../lib/rep-counter";
+import { bestMove } from "../lib/chess/engine";
+import sessions from "../lib/canvas-cli.json";
+import squats from "../lib/squats.json";
+import { OPENING } from "../components/board/table";
 
-function count(...reps: [secs: number, top: number, times?: number][]) {
-  const c = new RepCounter();
-  let t = 0;
-  for (const [secs, top, times = 1] of reps) for (let n = 0; n < times; n++) {
-    const s = t, len = secs * 1000;
-    for (; t < s + len; t += 16) c.push((top * (1 - Math.cos(((t - s) / len) * 2 * Math.PI))) / 2, t);
-    c.push(0, t);
-    t += 200;
-  }
-  return c.text;
-}
+/** A repeatable stand-in for Math.random. */
+const dice = (seed: number) => () => (seed = (seed * 48271) % 2147483647) / 2147483647;
 
-test("clean reps are counted", () => expect(count([1.5, 1, 15])).toBe("15"));
-test("a half rep gives a range", () => expect(count([1.5, 1, 3], [1.5, 0.56])).toBe("3–4"));
-test("a very slow rep gives a range", () => expect(count([1.5, 1, 3], [9, 1])).toBe("3–4"));
-test("a twitch is ignored", () => expect(count([1, 0.25, 5])).toBe("0"));
-
-test("engine takes a back-rank mate", () => expect(bestMove(new Chess("r5k1/5ppp/8/8/8/8/5PPP/6K1 b - - 0 1")).move).toBe("Ra1#"));
-test("engine takes a free queen", () => expect(bestMove(new Chess("3qk3/8/8/3Q4/8/8/8/4K3 b - - 0 1")).move).toBe("Qxd5"));
-test("engine always answers with a legal move", () => {
-  for (let g = 1; g <= 6; g++) {
-    const game = new Chess();
-    let seed = g;
-    for (let i = 0; i < 60 && !game.isGameOver(); i++) {
-      const moves = game.moves();
-      if (game.turn() === "w") { seed = (seed * 48271) % 2147483647; game.move(moves[seed % moves.length]); }
-      else { const before = game.fen(), { move } = bestMove(game); expect(game.fen()).toBe(before); expect(moves).toContain(move!); game.move(move!); }
+describe("the chess engine", () => {
+  test("takes a back-rank mate", () => expect(bestMove(new Chess("r5k1/5ppp/8/8/8/8/5PPP/6K1 b - - 0 1")).move).toBe("Ra1#"));
+  test("takes a free queen", () => expect(bestMove(new Chess("3qk3/8/8/3Q4/8/8/8/4K3 b - - 0 1")).move).toBe("Qxd5"));
+  test("plays the same reply every time when it may not choose", () => expect(new Set([1, 2, 3].map(() => bestMove(new Chess(OPENING)).move)).size).toBe(1));
+  test("has nothing to say when the game is over", () => expect(bestMove(new Chess("R5k1/5ppp/8/8/8/8/8/6K1 b - - 0 1")).move).toBeNull());
+  test("only picks moves within the spread it was given", () => {
+    const best = bestMove(new Chess(OPENING)).score;
+    for (let seed = 1; seed <= 12; seed++) expect(bestMove(new Chess(OPENING), 30, dice(seed)).score).toBeGreaterThanOrEqual(best - 30);
+  }, 30_000);
+  test("leaves the game as it found it and always answers with a legal move", () => {
+    for (let seed = 1; seed <= 4; seed++) {
+      const game = new Chess(), random = dice(seed);
+      for (let i = 0; i < 40 && !game.isGameOver(); i++) {
+        const moves = game.moves();
+        if (game.turn() === "w") { game.move(moves[Math.floor(random() * moves.length)]); continue; }
+        const before = game.fen(), { move } = bestMove(game, 30, random);
+        expect(game.fen()).toBe(before);
+        expect(moves).toContain(move!);
+        game.move(move!);
+      }
     }
-  }
-}, 60_000);
+  }, 60_000);
+});
+
+describe("the opening position", () => {
+  test("was reached by the engine playing itself", () => {
+    const game = new Chess();
+    for (const m of "e4 d6 Ne2 Nf6 Nbc3 e5 d4 exd4 Nxd4 Nbd7 g4 Nb6 Bb5+ Ke7 Be3 g6 O-O a5 Bf4 a4 Rc1 h6 Qe2 Bg7".split(" ")) game.move(m);
+    expect(game.fen()).toBe(OPENING);
+  });
+});
+
+describe("the squats", () => {
+  test("are ten, counted one at a time", () => {
+    expect(squats.counts).toHaveLength(34);
+    expect(squats.counts.at(-1)).toBe(10);
+    squats.counts.forEach((n, i) => expect(n - (squats.counts[i - 1] ?? 0)).toBeOneOf([0, 1]));
+  });
+  test("have six channels of the same length", () => {
+    expect(squats.rest).toHaveLength(5);
+    for (const c of squats.rest) expect(c).toHaveLength(squats.lead.length);
+  });
+});
+
+test("the terminal has something to print for every command", () => {
+  for (const s of sessions) { expect(s.command).toStartWith("canvas "); expect(s.lines.length).toBeGreaterThan(10); }
+});
+
+test("every picture on the page exists", () => {
+  const code = ["app/page.tsx", "app/layout.tsx", "components/board/hero.tsx", "components/board/table.ts", "components/closing.tsx"].map((f) => readFileSync(f, "utf8")).join("\n");
+  const files = [...code.matchAll(/"(\/[\w/-]+\.(?:webp|jpg|glb))/g)].map((m) => m[1]);
+  for (const name of ["history", "rest", "coach", "noodles"]) files.push(`/vooc/${name}.webp`);
+  expect(files.length).toBeGreaterThan(8);
+  for (const f of files) expect(existsSync(`public${f}`), f).toBe(true);
+});
