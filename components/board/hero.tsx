@@ -24,15 +24,17 @@ export function Hero() {
     // The picture is already there. The live board comes once the page has settled.
     const begin = () => { if (!save) void t.load().then((ok) => { if (ok) void t.show(); }); };
     const idle = "requestIdleCallback" in window ? requestIdleCallback(begin, { timeout: 2500 }) : (setTimeout(begin, 600) as unknown as number);
-    const size = new ResizeObserver(() => void t.resize()), sight = new IntersectionObserver(([e]) => t.watch(e.isIntersecting), { threshold: 0.3 });
+    const size = new ResizeObserver(() => void t.resize()), sight = new IntersectionObserver(([e]) => t.watch(e.isIntersecting), { rootMargin: "200px" });
     size.observe(el);
     sight.observe(el);
+    document.addEventListener("visibilitychange", t.catchUp);
     const ready = setTimeout(() => setTable(t), 0);
     return () => {
       clearTimeout(ready);
       if ("cancelIdleCallback" in window) cancelIdleCallback(idle); else clearTimeout(idle);
       size.disconnect();
       sight.disconnect();
+      document.removeEventListener("visibilitychange", t.catchUp);
       t.close();
       setTable(null);
     };

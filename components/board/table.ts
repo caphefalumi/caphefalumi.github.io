@@ -45,6 +45,7 @@ export class Table {
   private asked = 0;
   private turn = 0; // raised to stop whatever is going on
   private seen = true;
+  private behind = false; // the game went on while nobody was looking
   private focus: Square | null = null;
   private listeners = new Set<() => void>();
   private state: Snapshot = {
@@ -136,35 +137,44 @@ export class Table {
     if (this.calm) return;
     await wait(1500);
     while (on()) {
-      if (this.state.paused || !this.seen || document.hidden) { await wait(300); continue; }
+      if (this.state.paused) { await wait(300); continue; }
       if (this.game.isGameOver() || this.game.moveNumber() * 2 > LONGEST_SHOW) {
         await wait(2400);
         if (!on()) return;
         this.game.reset();
         this.set({ last: null });
         this.mark();
-        await this.scene?.reset();
-        await wait(700);
+        if (this.away()) this.behind = true; else void this.scene?.reset();
+        await wait(1800);
         continue;
       }
       const found = await this.ask(30);
       if (!on() || !found?.move) return;
       const played = this.game.move(found.move);
       this.set({ last: [played.from, played.to], thought: `${played.color === "w" ? "White" : "Black"} played ${played.san}` });
-      await this.animate(played, TIME.show);
-      await wait(1700);
+      // Out of sight only the game goes on. Nothing is drawn, and nothing waits for a picture.
+      if (this.away()) this.behind = true; else void this.animate(played, TIME.show);
+      await wait(TIME.show + 1700);
     }
   }
   /** Stops and starts the self-play. */
   pause(paused: boolean) { this.set({ paused }); }
-  /** Whether the opening is on screen. */
-  watch(seen: boolean) { this.seen = seen; }
+  /** Whether the opening is on screen, or about to be. */
+  watch(seen: boolean) { this.seen = seen; this.catchUp(); }
+  private away() { return !this.seen || document.hidden; }
+  /** Shows the position the game has reached meanwhile. */
+  catchUp = () => {
+    if (!this.behind || this.away() || this.state.phase !== "show") return;
+    this.behind = false;
+    this.scene?.setUp(this.game.fen());
+  };
 
   // ---- the visitor plays ----------------------------------------------------------------------
 
   async sit() {
     const turn = ++this.turn;
     this.engine(); // ready before the first move
+    this.behind = false;
     this.game = new Chess();
     this.set({ phase: "play", thinking: true, status: "Setting up", thought: "", fen: this.game.fen(), from: null, targets: [], last: null, canUndo: false });
     if (!(await this.load())) this.set({ flat: true });
