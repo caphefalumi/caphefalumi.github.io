@@ -8,6 +8,8 @@ import type { BoardScene, Step } from "./scene";
 /** Reached by the engine playing itself: 24 half-moves in, White to move. The still shows it too. */
 export const OPENING = "r1bq3r/1pp1kpb1/1n1p1npp/1B6/p2NPBP1/2N5/PPP1QP1P/2R2RK1 w - - 2 13";
 const LONGEST_SHOW = 90; // half-moves, then a new game
+/** How long a move takes, in milliseconds. The show is calm. A visitor should never have to wait for it. */
+const TIME = { show: 720, visitor: 380, reply: 520 };
 
 export interface Snapshot {
   phase: "still" | "show" | "play";
@@ -101,13 +103,19 @@ export class Table {
 
   // ---- the engine -----------------------------------------------------------------------------
 
-  private ask(spread = 0): Promise<Answer> {
-    const question: Question = { id: ++this.asked, fen: this.game.fen(), spread };
-    this.worker ??= new Worker(new URL("../../lib/chess/worker.ts", import.meta.url), { type: "module" });
-    const worker = this.worker;
-    return new Promise((yes, no) => {
-      const hear = ({ data }: MessageEvent<Answer>) => { if (data.id === question.id) { done(); yes(data); } };
-      const fail = (e: ErrorEvent) => { done(); no(e); };
+  private engine() {
+    if (this.worker) return this.worker;
+    const worker = this.worker = new Worker(new URL("../../lib/chess/worker.ts", import.meta.url), { type: "module" });
+    // One that could not load is of no use. The next question starts another.
+    worker.addEventListener("error", () => { worker.terminate(); if (this.worker === worker) this.worker = null; });
+    return worker;
+  }
+  /** The engine's move in the present position. Null if the engine could not be loaded. */
+  private ask(spread = 0): Promise<Answer | null> {
+    const question: Question = { id: ++this.asked, fen: this.game.fen(), spread }, worker = this.engine();
+    return new Promise((answer) => {
+      const hear = ({ data }: MessageEvent<Answer>) => { if (data.id === question.id) { done(); answer(data); } };
+      const fail = () => { done(); answer(null); };
       const done = () => { worker.removeEventListener("message", hear); worker.removeEventListener("error", fail); };
       worker.addEventListener("message", hear);
       worker.addEventListener("error", fail);
@@ -115,10 +123,7 @@ export class Table {
     });
   }
 
-  private async animate(move: Move) {
-    this.mark();
-    await this.scene?.play(steps(move), this.calm ? 0 : 720);
-  }
+  private async animate(move: Move, time: number) { await this.scene?.play(steps(move), this.calm ? 0 : time); }
 
   // ---- the engine plays itself ----------------------------------------------------------------
 
@@ -142,11 +147,11 @@ export class Table {
         await wait(700);
         continue;
       }
-      const { move } = await this.ask(30);
-      if (!on() || !move) return;
-      const played = this.game.move(move);
+      const found = await this.ask(30);
+      if (!on() || !found?.move) return;
+      const played = this.game.move(found.move);
       this.set({ last: [played.from, played.to], thought: `${played.color === "w" ? "White" : "Black"} played ${played.san}` });
-      await this.animate(played);
+      await this.animate(played, TIME.show);
       await wait(1700);
     }
   }
@@ -159,6 +164,7 @@ export class Table {
 
   async sit() {
     const turn = ++this.turn;
+    this.engine(); // ready before the first move
     this.game = new Chess();
     this.set({ phase: "play", thinking: true, status: "Setting up", thought: "", fen: this.game.fen(), from: null, targets: [], last: null, canUndo: false });
     if (!(await this.load())) this.set({ flat: true });
@@ -192,8 +198,7 @@ export class Table {
     this.turn++;
     this.game.undo();
     if (this.game.turn() === "b") this.game.undo();
-    this.scene?.setUp(this.game.fen());
-    this.settle("Take another look.");
+    this.back("Take another look.");
   }
 
   /** A square was chosen: pick a piece up, put it down, or let go. */
@@ -207,19 +212,36 @@ export class Table {
       return;
     }
     const turn = this.turn, on = () => turn === this.turn;
-    const mine = this.game.move({ from, to: square, promotion: "q" });
-    this.set({ from: null, targets: [], last: [mine.from, mine.to], fen: this.game.fen(), canUndo: true, thinking: true, status: this.game.isGameOver() ? "" : "Thinking" });
-    await this.animate(mine);
+    const mine = this.game.move({ from, to: square, promotion: "q" }), over = this.game.isGameOver();
+    this.set({ from: null, targets: [], last: [mine.from, mine.to], fen: this.game.fen(), canUndo: true, thinking: true, status: over ? "" : "Thinking" });
+    this.mark();
+    const answer = over ? null : this.ask(); // it thinks while the piece is still in the air
+    await this.animate(mine, TIME.visitor);
     if (!on()) return;
-    if (this.game.isGameOver()) return this.settle("");
-    const [{ move, score, looked }] = await Promise.all([this.ask(), wait(this.calm ? 0 : 260)]);
-    if (!on() || !move) return;
-    const reply = this.game.move(move), pawns = Math.abs(score) / 100;
-    this.set({ last: [reply.from, reply.to], fen: this.game.fen() });
-    await this.animate(reply);
+    if (over) return this.settle("");
+    const [found] = await Promise.all([answer, wait(this.calm ? 0 : this.scene ? 120 : 260)]);
     if (!on()) return;
+    if (!found?.move) {
+      this.game.undo();
+      return this.back("The engine didn’t load. Check your connection, then move again.");
+    }
+    const { score, looked } = found, reply = this.game.move(found.move), pawns = Math.abs(score) / 100;
+    const landed = this.animate(reply, TIME.reply);
+    if (this.game.isGameOver()) { // the last move is seen before it is called
+      this.set({ last: [reply.from, reply.to], fen: this.game.fen() });
+      this.mark();
+      await landed;
+      if (!on()) return;
+    }
     const view = pawns > 9000 ? (score > 0 ? "It sees a checkmate." : "It knows it’s lost.") : pawns < 0.5 ? "It thinks the game is even." : `It thinks it’s ${score > 0 ? "ahead" : "behind"} by ${pawns.toFixed(1)} pawns.`;
+    // The visitor can go on at once, even while the reply is landing.
     this.settle(`It played ${reply.san} after trying ${looked.toLocaleString("en")} moves. ${view}`);
+  }
+
+  /** Puts the pieces back to where they were before. */
+  private back(thought: string) {
+    this.scene?.setUp(this.game.fen(), this.calm ? 0 : TIME.visitor);
+    this.settle(thought);
   }
 
   private settle(thought: string) {

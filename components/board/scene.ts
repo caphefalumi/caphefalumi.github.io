@@ -1,11 +1,17 @@
 /* The marble chessboard in the opening, drawn with three.js.
    One square is one unit. White sits at +z, nearest the camera, and the playing surface is y = 0.
 
-   What keeps it light: nothing is drawn while nothing moves, while a piece moves only the part of the
-   picture around it is drawn again, equal pieces are drawn together, and the shadows and the mirror
-   image take turns being renewed. Camera flights are drawn at a lower resolution. */
+   What keeps it light:
+   - Nothing is drawn while nothing moves.
+   - While a piece moves, or squares light up, only that part of the picture is drawn again, with only
+     the pieces in it. It is drawn on a sheet of its own size and copied into place: smoothing the
+     edges costs time for every pixel of a sheet, used or not.
+   - Pieces come in two versions. The light one, a quarter of the triangles, is for camera flights, and
+     always for shadows and reflections.
+   - The playing view has no lens blur, so that work is skipped. Flights are drawn at a lower resolution.
+   - A device that still cannot keep up gets a slightly smaller picture. */
 import {
-  BackSide, CanvasTexture, CircleGeometry, Color, DepthTexture, DoubleSide, Group, HalfFloatType, InstancedMesh, LinearMipmapLinearFilter,
+  BackSide, BoxGeometry, CanvasTexture, CircleGeometry, Color, DepthTexture, DoubleSide, Group, HalfFloatType, InstancedMesh, LinearMipmapLinearFilter,
   Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, NoToneMapping, Object3D, OrthographicCamera, PCFShadowMap, PerspectiveCamera,
   Plane, PlaneGeometry, PMREMGenerator, RGBFormat, RingGeometry, Scene, ShaderMaterial, SphereGeometry, SpotLight,
   SRGBColorSpace, UnsignedInt101111Type, UnsignedIntType, Vector2, Vector3, Vector4, WebGLRenderer, WebGLRenderTarget,
@@ -56,9 +62,12 @@ export const VIEWS = {
 
 export interface Marks { selected?: Square | null; targets?: { square: Square; capture: boolean }[]; last?: [Square, Square] | null; focus?: Square | null; check?: Square | null }
 export interface Step { from: Square; to: Square; captured?: Square; promotion?: PieceSymbol }
-interface Man { body: Object3D; side: Side; type: PieceSymbol; now: PieceSymbol; square: Square | null; home: Square; nudge: [number, number]; rest: Square | null | undefined; trip: number }
+interface Man { body: Object3D; side: Side; type: PieceSymbol; now: PieceSymbol; square: Square | null; home: Square; nudge: [number, number]; /** Its place beside the board, once captured. */ slot: number; /** Raised by every new journey, so an older one lets go. */ trip: number; /** Journeys under way. */ air: number }
 interface Tween { start: number; time: number; step: (k: number) => void; done: () => void }
 interface Box { x0: number; y0: number; x1: number; y1: number }
+type Crowd = Record<string, { frame: Matrix4; parts: InstancedMesh[] }>;
+/** What one picture, or part of one, is drawn on. `half` is for the lens blur. */
+interface Sheet { w: number; h: number; main: WebGLRenderTarget; half: [WebGLRenderTarget, WebGLRenderTarget] | null }
 interface Pose { eye: Vector3; look: Vector3; fov: number; sx: number; sy: number; fw: number; fh: number; kx: number; ky: number; ap: number }
 
 export const at = (sq: Square) => new Vector3(sq.charCodeAt(0) - 97 - 3.5, 0, 4.5 - Number(sq[1]));
@@ -127,10 +136,16 @@ export class BoardScene {
   private mirrorCamera = new PerspectiveCamera();
   private bodies = {} as Record<string, Object3D>;
   private men: Man[] = [];
-  private sets: Record<string, InstancedMesh[]> = {}; // equal pieces, drawn in one go (a bishop is made of two parts)
+  /** Equal pieces are drawn in one go. Three groups: detailed, light, and the one that casts shadows and
+   *  is seen in the mirror. Each kind of piece is a list, because a bishop is made of two parts. */
+  private sets = { near: {} as Crowd, far: {} as Crowd, cast: {} as Crowd };
+  private skins = new Set<Texture>();
+  private slab!: Mesh; // a plain box that casts the board's shadow
   private blobs!: InstancedMesh; // contact shadows
   private solid: Object3D[] = []; // board, table and contact shadows: not part of the mirror image
   private marks = new Group();
+  private marked = "{}"; private lit: Square[] = [];
+  private patch: Square[] = []; // squares to draw again
   private tint!: (color: string, opacity: number) => MeshStandardMaterial;
   private sun: SpotLight;
   private tweens = new Set<Tween>();
@@ -141,14 +156,17 @@ export class BoardScene {
   private flying = false;
   private flightScale = 0.66;
   private W = 1; private H = 1;
-  private main!: WebGLRenderTarget; private half!: [WebGLRenderTarget, WebGLRenderTarget];
-  private mirror = new WebGLRenderTarget(4, 4, { type: HalfFloatType, generateMipmaps: true, minFilter: LinearMipmapLinearFilter, samples: 2 });
+  private shape = 1; // width by height on the page. W by H is rounded, so its pixels are not quite square.
+  private sheets = new Map<string, Sheet>();
+  private partCamera = new PerspectiveCamera();
+  /** Eight bits a colour: with more, one sparkle of sunlight becomes a glowing dot once it is blurred. */
+  private mirror = new WebGLRenderTarget(4, 4, { generateMipmaps: true, minFilter: LinearMipmapLinearFilter });
   private mirrorMatrix = new Matrix4();
   private quad = new Mesh<PlaneGeometry, ShaderMaterial>(new PlaneGeometry(2, 2));
   private quadScene = new Scene(); private quadCamera = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private lens: Record<string, IUniform<number>> = { focus: { value: 10 }, ap: { value: 0.2 }, maxR: { value: 7 }, near: { value: 1 }, far: { value: 120 } };
   private part: IUniform<Vector4> = { value: new Vector4(1, 1, 1, 1) }; // used part of the targets, and its last safe pixel
-  private down: ShaderMaterial; private blur: ShaderMaterial; private out: ShaderMaterial;
+  private down: ShaderMaterial; private blur: ShaderMaterial; private out: ShaderMaterial; private plain: ShaderMaterial;
   /** Set for prints: no film grain, so the files compress well. */
   grain = 0.009;
   /** Called when the graphics chip drops the picture. */
@@ -193,15 +211,18 @@ export class BoardScene {
         for(float a=0.;a<200.;a+=1.){ if(r>=maxR) break; float t=a*2.39996323; vec4 s=texture2D(tC,clamp(uv+vec2(cos(t),sin(t))*px*r,vec2(0.),part.zw)); float sc=abs(s.a);
           if(s.a>c.a) sc=clamp(sc,0.,cc*2.); acc+=mix(acc/tot,s.rgb,smoothstep(r-.5,r+.5,sc)); tot+=1.; r+=1.15/r; }
         gl_FragColor=vec4(acc/tot,c.a); }`);
-    // Sharp and blurred together, a soft shoulder for the highlights, then sRGB.
-    this.out = pass({ tC: { value: null }, tB: { value: null }, tD: { value: null }, ex: { value: light.exposure }, gr: { value: 0 }, ...this.lens }, `varying vec2 vUv; uniform sampler2D tC,tB,tD; uniform float ex,gr; uniform vec4 part; ${LENS}
+    // A soft shoulder for the highlights, then sRGB and a little film grain.
+    const FINISH = `uniform float ex,gr;
       vec3 tone(vec3 x){ x*=ex; const float s=.72; vec3 t=max(x-s,0.); return min(x,vec3(s))+(1.-s)*(1.-exp(-t/(1.-s))); }
       float hash(vec2 p){ return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453); }
+      vec4 finish(vec3 c){ c=tone(c); c=mix(c*12.92,1.055*pow(c,vec3(1./2.4))-.055,step(.0031308,c)); return vec4(c+(hash(gl_FragCoord.xy)-.5)*gr,1.); }`;
+    this.plain = pass({ tC: { value: null }, ex: { value: light.exposure }, gr: { value: 0 } }, `varying vec2 vUv; uniform sampler2D tC; uniform vec4 part; ${FINISH}
+      void main(){ gl_FragColor=finish(texture2D(tC,vUv*part.xy).rgb); }`);
+    // The same with the sharp and the blurred picture put together.
+    this.out = pass({ tC: { value: null }, tB: { value: null }, tD: { value: null }, ex: { value: light.exposure }, gr: { value: 0 }, ...this.lens }, `varying vec2 vUv; uniform sampler2D tC,tB,tD; uniform vec4 part; ${LENS} ${FINISH}
       void main(){ vec2 uv=vUv*part.xy; vec3 c=texture2D(tC,uv).rgb; vec2 h=1.5/vec2(textureSize(tB,0));
-        vec3 b=.25*(texture2D(tB,min(uv+h*vec2(.5,.5),part.zw)).rgb+texture2D(tB,uv+h*vec2(-.5,.5)).rgb+texture2D(tB,uv+h*vec2(.5,-.5)).rgb+texture2D(tB,uv+h*vec2(-.5,-.5)).rgb);
-        c=tone(mix(c,b,smoothstep(.35,1.4,abs(coc(dist(texture2D(tD,uv).x))))));
-        c=mix(c*12.92,1.055*pow(c,vec3(1./2.4))-.055,step(.0031308,c));
-        gl_FragColor=vec4(c+(hash(gl_FragCoord.xy)-.5)*gr,1.); }`);
+        vec3 b=vec3(0.); for(int i=0;i<4;i++) b+=.25*texture2D(tB,min(uv+h*(vec2(float(i%2),float(i/2))-.5),part.zw)).rgb;
+        gl_FragColor=finish(mix(c,b,smoothstep(.35,1.4,abs(coc(dist(texture2D(tD,uv).x)))))); }`);
     this.quad.frustumCulled = false;
     this.quadScene.add(this.quad);
   }
@@ -216,11 +237,11 @@ export class BoardScene {
 
   private build() {
     const { light, bodies, scene } = this;
-    const reach = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    const reach = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
     const material = (o: Object3D, roughness: number) => {
       const m = (o as Mesh).material as MeshStandardMaterial;
       m.metalness = 0; m.metalnessMap = null; m.roughness = roughness;
-      for (const t of [m.map, m.normalMap, m.roughnessMap, m.aoMap] as (Texture | null)[]) if (t) t.anisotropy = o === bodies.board ? reach : 2;
+      for (const t of [m.map, m.normalMap, m.roughnessMap, m.aoMap] as (Texture | null)[]) if (t) { t.anisotropy = o === bodies.board ? reach : 2; this.skins.add(t); }
       return m;
     };
 
@@ -228,6 +249,7 @@ export class BoardScene {
     const wall = new Color(light.wall);
     const table = new Mesh(new CircleGeometry(90, 64), new MeshStandardMaterial({ color: light.table, roughness: 0.92 }));
     table.rotation.x = -Math.PI / 2; table.position.y = TABLE_Y; table.receiveShadow = true;
+    table.renderOrder = -1; // pieces first, then the board, then the table: what is hidden is never painted
     table.material.onBeforeCompile = (s) => {
       s.uniforms.wall = { value: wall };
       s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vW;").replace("#include <project_vertex>", "#include <project_vertex>\nvW=(modelMatrix*vec4(transformed,1.)).xyz;");
@@ -239,7 +261,12 @@ export class BoardScene {
     const board = new Group();
     board.scale.setScalar(SCALE); board.position.y = TABLE_Y;
     board.add(bodies.board);
-    bodies.board.receiveShadow = bodies.board.castShadow = true;
+    bodies.board.receiveShadow = true;
+    bodies.board.renderOrder = -2;
+    this.slab = new Mesh(new BoxGeometry(9.56, -TABLE_Y, 9.56), new MeshBasicMaterial({ colorWrite: false, depthWrite: false }));
+    this.slab.position.y = TABLE_Y / 2;
+    this.slab.castShadow = true;
+    scene.add(this.slab);
     material(bodies.board, 1).onBeforeCompile = (s) => {
       Object.assign(s.uniforms, { tMirror: { value: this.mirror.texture }, mirrorMat: { value: this.mirrorMatrix } });
       s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nuniform mat4 mirrorMat; varying vec4 vMirror; varying vec3 vUp;")
@@ -268,16 +295,20 @@ export class BoardScene {
     for (const k of ["w", "b"] as Side[]) {
       const stone = material(bodies[k + "p"], 0.65); // all pieces of a side share one stone
       for (const t of "prnbqk" as Iterable<PieceSymbol>) {
-        const parts: Mesh[] = [];
-        bodies[k + t].traverse((o) => { if ((o as Mesh).isMesh) parts.push(o as Mesh); });
-        bodies[k + t].updateMatrix();
-        this.sets[k + t] = parts.map((part) => {
-          const set = new InstancedMesh(part.geometry, stone, t === "p" || t === "q" ? 9 : 4);
-          set.castShadow = set.receiveShadow = true;
-          set.frustumCulled = false;
-          scene.add(set);
-          return set;
-        });
+        for (const [group, body] of [["near", bodies[k + t]], ["far", bodies[`${k + t}-light`]], ["cast", bodies[`${k + t}-light`]]] as const) {
+          const parts: Mesh[] = [];
+          body.traverse((o) => { if ((o as Mesh).isMesh) parts.push(o as Mesh); });
+          body.updateMatrix();
+          this.sets[group][k + t] = { frame: body.matrix, parts: parts.map((part) => {
+            const set = new InstancedMesh(part.geometry, stone, t === "p" || t === "q" ? 9 : 4);
+            set.castShadow = group === "cast";
+            set.receiveShadow = true;
+            set.frustumCulled = false;
+            set.renderOrder = -3;
+            scene.add(set);
+            return set;
+          }) };
+        }
       }
     }
     const spot = new MeshBasicMaterial({ map: contactShadow(), color: "#0b0d10", transparent: true, depthWrite: false, opacity: 0.55 });
@@ -293,24 +324,24 @@ export class BoardScene {
       body.scale.setScalar(SCALE);
       body.rotation.y = Math.PI + (type === "n" ? random() * 0.5 : random() * 6.28); // knights face the other side
       // nobody sets a board perfectly, so each piece stands a little off centre
-      this.men.push({ body, side, type, now: type, square: home, home, nudge: [random() * 0.07, random() * 0.07], rest: undefined, trip: 0 });
+      this.men.push({ body, side, type, now: type, square: home, home, nudge: [random() * 0.07, random() * 0.07], slot: -1, trip: 0, air: 0 });
     }
     for (const m of this.men) this.put(m, this.spot(m, m.home));
   }
 
-  /** Hands every piece's place to the graphics chip. */
-  private place() {
-    for (const k in this.sets) for (const set of this.sets[k]) set.count = 0;
-    this.men.forEach((m, i) => {
-      const { x, y, z } = m.body.position, ground = onBoard(x, z) ? 0 : TABLE_Y;
+  /** Hands the places of some pieces to the graphics chip. */
+  private place(crowd: Crowd, men: Man[]) {
+    for (const k in crowd) for (const set of crowd[k].parts) set.count = 0;
+    for (const m of men) {
+      const { frame, parts } = crowd[m.side + m.now];
       m.body.updateMatrix();
-      M.multiplyMatrices(m.body.matrix, this.bodies[m.side + m.now].matrix);
-      for (const set of this.sets[m.side + m.now]) set.setMatrixAt(set.count++, M);
-      const near = Math.max(0.001, 1 - (y - ground) * 1.1); // the contact shadow shrinks as a piece lifts
-      this.blobs.setMatrixAt(i, M.makeScale(near, 1, near).setPosition(x, ground + 0.004, z));
-    });
-    for (const k in this.sets) for (const set of this.sets[k]) set.instanceMatrix.needsUpdate = true;
-    this.blobs.instanceMatrix.needsUpdate = true;
+      M.multiplyMatrices(m.body.matrix, frame);
+      for (const set of parts) set.setMatrixAt(set.count++, M);
+    }
+    for (const k in crowd) for (const set of crowd[k].parts) if (set.count) set.instanceMatrix.needsUpdate = true;
+  }
+  private show(...groups: (keyof typeof this.sets)[]) {
+    for (const g of ["near", "far", "cast"] as const) for (const k in this.sets[g]) for (const set of this.sets[g][k].parts) set.visible = groups.includes(g);
   }
 
   private lost = (e: Event) => { e.preventDefault(); cancelAnimationFrame(this.raf); this.onLost?.(); };
@@ -319,50 +350,59 @@ export class BoardScene {
     const p = at(sq);
     return p.set(p.x + m.nudge[0], 0, p.z + m.nudge[1]);
   }
-  /** Where a captured piece waits: on the table, right of the board. */
-  private tray(side: Side, n: number) {
-    const far = side === "b" ? -1 : 1;
+  /** Takes a piece off the board. It waits on the table to the right, in the first free place. */
+  private tray(m: Man) {
+    const taken = this.men.filter((o) => o.side === m.side && !o.square).map((o) => o.slot), far = m.side === "b" ? -1 : 1;
+    let n = 0;
+    while (taken.includes(n)) n++;
+    m.square = null;
+    m.slot = n;
     return new Vector3(5.75 + Math.floor(n / 4) * 0.95, TABLE_Y, far * (4.1 - (n % 4) * 1.05));
   }
   private put(m: Man, p: Vector3) { m.body.position.copy(p); }
 
   // ---- what the page can ask for -------------------------------------------------------------
 
-  /** Sets up a position at once, from the board part of a FEN. */
-  setUp(fen: string) {
-    const free = [...this.men];
-    const take = (side: Side, type: PieceSymbol) => {
-      const i = free.findIndex((m) => m.side === side && m.type === type);
-      const j = i < 0 ? free.findIndex((m) => m.side === side && m.type === "p") : i; // a promoted pawn
-      return free.splice(j, 1)[0];
-    };
-    for (const m of this.men) m.square = null;
+  /** Sets up a position, from the board part of a FEN. Pieces that are in the right place stay there. */
+  setUp(fen: string, time = 0) {
+    const want: { square: Square; side: Side; type: PieceSymbol; man?: Man }[] = [];
     fen.split(" ")[0].split("/").forEach((row, r) => {
       let f = 0;
       for (const ch of row) {
         if (/\d/.test(ch)) { f += Number(ch); continue; }
-        const type = ch.toLowerCase() as PieceSymbol, m = take(ch === ch.toLowerCase() ? "b" : "w", type);
-        m.now = type; // a promoted pawn keeps its new shape
-        m.square = `${"abcdefgh"[f]}${8 - r}` as Square;
-        this.put(m, this.spot(m, m.square));
-        f++;
+        const type = ch.toLowerCase() as PieceSymbol;
+        want.push({ square: `${"abcdefgh"[f++]}${8 - r}` as Square, side: ch === type ? "b" : "w", type });
       }
     });
-    const out = { w: 0, b: 0 };
-    for (const m of free) { m.now = m.type; this.put(m, this.tray(m.side, out[m.side]++)); }
-    this.redraw();
+    const free = new Set(this.men);
+    for (const w of want) {
+      w.man = this.men.find((m) => m.square === w.square && m.side === w.side && m.now === w.type);
+      if (w.man) free.delete(w.man);
+    }
+    for (const { square, side, type, man } of want) {
+      if (man) continue;
+      // One that is on the board, or else the one captured last. A pawn stands in for a piece it became.
+      const own = [...free].filter((m) => m.side === side).sort((a, b) => Number(!!b.square) - Number(!!a.square) || b.slot - a.slot);
+      const m = own.find((o) => o.square && o.now === type) ?? own.find((o) => o.type === type) ?? own.find((o) => o.type === "p")!;
+      const hop = !m.square ? 1.9 : type === "n" ? 1.55 : 0.3;
+      free.delete(m);
+      m.now = type;
+      m.square = square;
+      void this.travel(m, this.spot(m, square), time, hop);
+    }
+    for (const m of free) if (m.square) { m.now = m.type; void this.travel(m, this.tray(m), time, 1.9); }
   }
 
   /** Plays one move. Resolves when the piece is down. */
   async play(steps: Step[], time = 720) {
-    const jobs: Promise<void>[] = [];
+    const jobs: Promise<unknown>[] = [];
     for (const { from, to, captured, promotion } of steps) {
       const m = this.men.find((o) => o.square === from);
       const loser = captured && this.men.find((o) => o.square === captured);
       if (!m) continue;
-      if (loser) { const p = this.tray(loser.side, this.men.filter((o) => o.side === loser.side && !o.square).length); loser.square = null; jobs.push(this.travel(loser, p, time * 1.05, 1.9, time * 0.28)); }
+      if (loser) jobs.push(this.travel(loser, this.tray(loser), time * 1.05, 1.9, time * 0.28));
       m.square = to;
-      jobs.push(this.travel(m, this.spot(m, to), time, m.now === "n" ? 1.55 : 0.3).then(() => { if (promotion) { m.now = promotion; this.redraw(); } }));
+      jobs.push(this.travel(m, this.spot(m, to), time, m.now === "n" ? 1.55 : 0.3).then((there) => { if (there && promotion) { m.now = promotion; this.redraw(); } }));
     }
     await Promise.all(jobs);
   }
@@ -378,21 +418,30 @@ export class BoardScene {
     }));
   }
 
-  private travel(m: Man, to: Vector3, time: number, hop: number, wait = 0) {
+  /** Moves one piece. False if it was sent somewhere else on the way. */
+  private async travel(m: Man, to: Vector3, time: number, hop: number, wait = 0) {
     const from = m.body.position.clone(), trip = ++m.trip;
-    if (!time) { this.put(m, to); this.redraw(); return Promise.resolve(); }
+    if (!time) { this.put(m, to); this.redraw(); return true; }
     const p = new Vector3();
-    return this.tween(time, (k) => {
-      if (trip !== m.trip) return; // sent somewhere else meanwhile
+    m.air++;
+    await this.tween(time, (k) => {
+      if (trip !== m.trip) return;
       const e = ease(k);
       p.lerpVectors(from, to, e);
       // up before it goes, down after it arrives
       const up = Math.sin(Math.PI * Math.min(1, Math.max(0, e))) ** 0.7;
       this.put(m, p.setY(lerp(from.y, to.y, e) + hop * up));
     }, wait);
+    m.air--;
+    return trip === m.trip;
   }
 
-  setMarks({ selected, targets = [], last, focus, check }: Marks) {
+  setMarks(marks: Marks) {
+    const now = JSON.stringify(marks);
+    if (now === this.marked) return;
+    this.marked = now;
+    const { selected, targets = [], last, focus, check } = marks, old = this.lit;
+    this.lit = [selected, focus, check, ...(last ?? []), ...targets.map((t) => t.square)].filter((q): q is Square => !!q);
     this.marks.clear();
     const add = (sq: Square, geometry: BufferGeometry, color: string, opacity: number, y: number) => {
       const o = new Mesh(geometry, this.tint(color, opacity)), p = at(sq);
@@ -405,7 +454,8 @@ export class BoardScene {
     if (selected) add(selected, SQUARE, "#f2a93b", 0.7, 0.0024);
     for (const t of targets) add(t.square, t.capture ? RING : DOT, "#f2a93b", 0.95, 0.0026);
     if (focus) add(focus, FRAME, "#ff8a00", 1, 0.0028);
-    this.redraw();
+    this.patch.push(...old, ...this.lit);
+    this.wake();
   }
 
   /** The square under a point on the screen. Tall pieces win over the square behind them. */
@@ -442,19 +492,21 @@ export class BoardScene {
       const e = ease(k), r = lerp(a.r, b.r, e), az = lerp(a.az, b.az, e), el = lerp(a.el, b.el, e);
       now.look.lerpVectors(from.look, to.look, e);
       now.eye.set(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).multiplyScalar(r).add(now.look);
-      for (const key of ["fov", "sx", "sy", "fw", "fh", "kx", "ky", "ap"] as const) now[key] = lerp(from[key], to[key], e);
+      for (const key of ["fov", "sx", "sy", "fw", "fh", "kx", "ky"] as const) now[key] = lerp(from[key], to[key], e);
+      now.ap = lerp(from.ap, to.ap, to.ap < from.ap ? Math.min(1, e * 2) : Math.max(0, e * 2 - 1)); // blur is dear, so only the close half has it
       this.pose = now;
     });
     if (flight !== this.flight) return;
     this.pose = to;
     this.flying = false;
+    this.clear(false);
     this.redraw();
   }
 
   /** A view from White's chair with the whole board inside `area` (parts of the canvas: left, top, right, bottom). */
   seat(area: [number, number, number, number], elevation = 54): View {
     const fov = 30, look = new Vector3(0, 0.2, 0.1), el = (elevation * Math.PI) / 180, dir = new Vector3(0, Math.sin(el), Math.cos(el));
-    const cam = new PerspectiveCamera(fov, this.W / this.H, 1, 200), p = new Vector3();
+    const cam = new PerspectiveCamera(fov, this.shape, 1, 200), p = new Vector3();
     const corners = [-4.8, 4.8].flatMap((x) => [new Vector3(x, 0, 4.8), new Vector3(x, 1.5, -4.2), new Vector3(x, 0, -4.8)]);
     const w = (area[2] - area[0]) * 2, h = (area[3] - area[1]) * 2;
     let lo = 8, hi = 90, box = { x0: 0, x1: 0, y0: 0, y1: 0 };
@@ -478,33 +530,77 @@ export class BoardScene {
     return { x: ((p.x + 1) / 2) * box.width, y: ((1 - p.y) / 2) * box.height };
   }
 
-  resize(cssWidth: number, cssHeight: number, ratio: number, maxPixels = 1_900_000) {
-    const r = Math.min(ratio, Math.sqrt(maxPixels / (cssWidth * cssHeight)));
-    const W = Math.max(2, Math.round(cssWidth * r)), H = Math.max(2, Math.round(cssHeight * r));
-    if (W === this.W && H === this.H) return false;
-    this.W = W; this.H = H;
+  /** A sheet of this size. The last few are kept, because the next picture often needs one of them. */
+  private sheet(w: number, h: number, blurred: boolean): Sheet {
+    const key = `${w}x${h}${blurred ? " blurred" : ""}`;
+    let s = this.sheets.get(key);
+    if (s) this.sheets.delete(key);
+    else {
+      const half = () => new WebGLRenderTarget(Math.ceil(w / 2), Math.ceil(h / 2), { type: HalfFloatType, depthBuffer: false });
+      const depth = blurred ? { depthTexture: new DepthTexture(w, h, UnsignedIntType) } : { resolveDepthBuffer: false };
+      s = { w, h, main: new WebGLRenderTarget(w, h, { samples: 4, type: UnsignedInt101111Type, format: RGBFormat, ...depth }), half: blurred ? [half(), half()] : null };
+    }
+    this.sheets.set(key, s); // the one used last goes last
+    if (this.sheets.size > 7) this.drop(this.sheets.keys().next().value!);
+    return s;
+  }
+  private drop(key: string) {
+    const s = this.sheets.get(key)!;
+    for (const t of [s.main, ...(s.half ?? [])]) { t.depthTexture?.dispose(); t.dispose(); }
+    this.sheets.delete(key);
+  }
+  /** Lets go of the sheets, all of them or only the ones for the other view. */
+  private clear(all = true) {
+    const blurred = this.pose?.ap > 0.004;
+    for (const [key, s] of [...this.sheets]) if (all || !!s.half !== blurred) this.drop(key);
+  }
+  private reach = 7; // the widest lens blur, in half-size pixels
+  private budget = 1_900_000; // pixels
+  private asked: [number, number, number] = [1, 1, 1];
+  resize(cssWidth: number, cssHeight: number, ratio: number, budget = this.budget) {
+    this.asked = [cssWidth, cssHeight, ratio];
+    this.budget = budget;
+    const r = Math.min(ratio, Math.sqrt(budget / (cssWidth * cssHeight)));
+    // Even numbers, because the lens blur works at half size.
+    const W = Math.max(2, 2 * Math.round((cssWidth * r) / 2)), H = Math.max(2, 2 * Math.round((cssHeight * r) / 2));
+    if (W === this.W && H === this.H && this.shape === cssWidth / cssHeight) return false;
+    this.W = W; this.H = H; this.shape = cssWidth / cssHeight;
     this.renderer.setSize(W, H, false);
-    this.main?.dispose(); this.half?.forEach((t) => t.dispose());
-    this.main = new WebGLRenderTarget(W, H, { samples: 4, type: UnsignedInt101111Type, format: RGBFormat, depthTexture: new DepthTexture(W, H, UnsignedIntType) });
-    const small = () => new WebGLRenderTarget(Math.ceil(W / 2), Math.ceil(H / 2), { type: HalfFloatType, depthBuffer: false });
-    this.half = [small(), small()];
+    this.clear();
     this.mirror.setSize(Math.ceil(W / 2.5), Math.ceil(H / 2.5));
-    this.lens.maxR.value = Math.min(18, Math.max(5, H * 0.0078));
+    this.reach = Math.min(18, Math.max(5, H * 0.0078));
     if (this.view && !this.flying) this.pose = this.poseOf(this.view);
     this.redraw();
     return true;
   }
 
-  /** The first picture. Shaders compile in the background, so the page is not held up. */
+  /** The first picture. All shaders compile before it, in the background, and the rest is done in small
+   *  steps: neither the page nor the first move has to wait. */
   async open(view: View) {
+    const { renderer, marks } = this, { main, half } = this.sheet(this.W, this.H, true);
     this.view = view;
     this.pose = this.poseOf(view);
     this.aim();
-    this.renderer.setRenderTarget(this.main); // compile for the target they will draw to
-    await this.renderer.compileAsync(this.scene, this.camera);
+    const mark = new Mesh(SQUARE, this.tint("#f2a93b", 0.7));
+    marks.add(mark);
+    const passes = (...list: ShaderMaterial[]) => new Scene().add(...list.map((m) => new Mesh(this.quad.geometry, m)));
+    const ready = [];
+    for (const [target, scene, camera] of [[main, this.scene, this.camera], [half![0], passes(this.down, this.blur), this.quadCamera], [null, passes(this.out, this.plain), this.quadCamera]] as const) {
+      renderer.setRenderTarget(target); // a shader is made for the target it will draw to
+      ready.push(renderer.compileAsync(scene, camera));
+    }
+    await Promise.all(ready);
+    const breath = () => new Promise((r) => setTimeout(r));
+    for (const t of this.skins) { renderer.initTexture(t); await breath(); }
+    // Some of the work waits for the first use, so use the playing view's part once, out of sight.
+    this.pose = { ...this.poseOf(this.view), ap: 0 };
+    this.draw([{ x0: 0, y0: 0, x1: 99, y1: 99 }]);
+    marks.remove(mark);
+    await breath();
     this.pose = this.poseOf(this.view);
-    this.draw(null);
-    this.draw(null); // twice, so the mirror image has its shadows too
+    this.draw(null); // the mirror image has its shadows too, because this is the second time
+    this.whole = false;
+    this.ready = true;
   }
 
   get busy() { return this.tweens.size > 0; }
@@ -518,17 +614,18 @@ export class BoardScene {
       m.geometry?.dispose();
       for (const x of [m.material].flat()) { if (!x) continue; for (const v of Object.values(x)) if ((v as Texture | null)?.isTexture) (v as Texture).dispose(); x.dispose(); }
     });
-    for (const t of [this.main, this.mirror, ...(this.half ?? [])]) t?.dispose();
+    this.clear();
+    this.mirror.dispose();
     this.renderer.dispose();
   }
 
   // ---- drawing --------------------------------------------------------------------------------
 
   private poseOf(v: View): Pose {
-    const { W, H } = this, a = v.frame?.aspect ?? W / H, wide = W / H > a;
+    const { shape } = this, a = v.frame?.aspect ?? shape, wide = shape > a;
     return {
       eye: new Vector3(...v.eye), look: new Vector3(...v.look), fov: v.fov, sx: v.shift[0], sy: v.shift[1], ap: v.aperture,
-      fw: wide ? 1 : (H * a) / W, fh: wide ? W / a / H : 1, kx: v.frame?.keep[0] ?? 0.5, ky: v.frame?.keep[1] ?? 0.5,
+      fw: wide ? 1 : a / shape, fh: wide ? shape / a : 1, kx: v.frame?.keep[0] ?? 0.5, ky: v.frame?.keep[1] ?? 0.5,
     };
   }
 
@@ -538,49 +635,71 @@ export class BoardScene {
       this.wake();
     });
   }
+  private ready = false; // the first picture is there
   private whole = true;
   private redraw() { this.whole = true; this.wake(); }
   private wake() { this.raf ||= requestAnimationFrame(this.frame); }
 
   private last = 0;
   private slow = 0;
-  private beat = 0;
-  private trail: Box[] = [];
+  private rough = false;
   private frame = (now: number) => {
     this.raf = 0;
     const gap = now - this.last;
     this.last = now;
-    if (!this.pose || this.W < 3) return;
-    const moving = !this.flying && this.tweens.size ? this.men.filter((m) => m.square !== m.rest) : [];
-    let box = this.whole || this.flying ? null : this.around(moving);
+    if (!this.ready || this.W < 3) return;
+    const moving = this.men.filter((m) => m.air);
+    // When the camera or most of the pieces move, the whole picture changes: draw all of it, smaller.
+    const rough = this.flying || moving.length > 4;
+    if (this.rough && !rough) this.whole = true;
+    this.rough = rough;
+    const parts: Box[] | null = this.whole || rough ? null : moving.map((m) => this.around([m])); // where they were
     for (const t of [...this.tweens]) {
       if (now < t.start) continue;
       const k = Math.min(1, (now - t.start) / t.time);
       t.step(k);
       if (k === 1) { this.tweens.delete(t); t.done(); }
     }
-    if (box) {
-      // where the pieces are, and where they were in the last two pictures
-      this.trail = [...this.trail.slice(-2), box, this.around(moving)];
-      box = this.trail.reduce((a, b) => ({ x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) }));
-    } else this.trail = [];
-    if (this.flying && gap < 200) {
-      // Two slow frames in a row: draw the rest of the flight smaller.
-      this.slow = gap > 24 ? this.slow + 1 : 0;
-      if (this.slow > 2) { this.flightScale = Math.max(0.45, this.flightScale - 0.1); this.slow = 0; }
+    if (parts) {
+      moving.forEach((m, i) => { parts[i] = join(parts[i], this.around([m])); }); // and where they are
+      if (this.patch.length) parts.push(this.squares(this.patch));
     }
-    if (!this.tweens.size) for (const m of this.men) m.rest = m.square;
-    const all = this.whole || !this.tweens.size;
+    this.patch = [];
+    this.pace(gap, moving.length > 0);
+    const changed = this.whole || moving.length ? "pieces" : this.flying ? "camera" : "marks";
     this.whole = false;
-    this.beat++;
-    this.draw(box, this.flying ? this.flightScale : 1, all || this.beat % 2 === 0, all || this.beat % 2 === 1);
-    if (this.tweens.size) this.wake();
+    this.draw(parts && together(parts), rough ? this.flightScale : 1, changed);
+    if (this.tweens.size || this.whole) this.wake();
   };
 
+  /** Watches for a device that cannot keep up, and gives it less to draw. */
+  private pace(gap: number, moving: boolean) {
+    if (!this.tweens.size) {
+      if (this.slow > 9 && !this.rough && this.budget > 800_000) this.resize(...this.asked, this.budget * 0.72);
+      this.slow = 0;
+      return;
+    }
+    if (gap > 200) return; // the tab was hidden
+    if (this.rough) {
+      this.slow = gap > 24 ? this.slow + 1 : 0;
+      if (this.slow > 2) { this.flightScale = Math.max(0.45, this.flightScale - 0.1); this.slow = 0; }
+    } else if (moving && gap > 24) this.slow++;
+  }
+
   private point = new Vector3();
-  /** The part of the picture a set of pieces touches: themselves, their mirror image and their shadow. */
-  private around(men: Man[]): Box {
-    const b: Box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity }, p = this.point, s = this.sun.position;
+  /** The part of the picture some squares cover. */
+  private squares(list: Square[]): Box {
+    const b = { ...NOWHERE }, p = this.point;
+    for (const sq of list) for (const dx of [-0.56, 0.56]) for (const dz of [-0.56, 0.56]) {
+      p.copy(at(sq)).add(EDGE.set(dx, 0, dz)).project(this.camera);
+      const X = ((p.x + 1) / 2) * this.W, Y = ((p.y + 1) / 2) * this.H;
+      b.x0 = Math.min(b.x0, X); b.x1 = Math.max(b.x1, X); b.y0 = Math.min(b.y0, Y); b.y1 = Math.max(b.y1, Y);
+    }
+    return b;
+  }
+  /** The part of the picture some pieces touch. With `reach`, their mirror image and shadow as well. */
+  private around(men: Man[], reach = true): Box {
+    const b = { ...NOWHERE }, p = this.point, s = this.sun.position;
     const add = (x: number, y: number, z: number) => {
       p.set(x, y, z).project(this.camera);
       const X = ((p.x + 1) / 2) * this.W, Y = ((p.y + 1) / 2) * this.H;
@@ -589,7 +708,9 @@ export class BoardScene {
     for (const m of men) {
       const { x, y, z } = m.body.position, top = y + HEIGHT[m.now] + 0.08;
       for (const dx of [-0.62, 0.62]) for (const dz of [-0.62, 0.62]) {
-        add(x + dx, y, z + dz); add(x + dx, top, z + dz); add(x + dx, -top, z + dz); add(x + dx, TABLE_Y, z + dz);
+        add(x + dx, y, z + dz); add(x + dx, top, z + dz);
+        if (!reach) continue;
+        add(x + dx, -top, z + dz); add(x + dx, TABLE_Y, z + dz);
         const k = (top - TABLE_Y) / (s.y - top); // the shadow of the top, on the table
         add(x + dx + (x - s.x) * k, TABLE_Y, z + dz + (z - s.z) * k);
       }
@@ -597,80 +718,117 @@ export class BoardScene {
     return b;
   }
 
+  /** Limits a camera to one area of the picture, from the top left, in pixels. */
+  private crop(cam: PerspectiveCamera, x: number, y: number, w: number, h: number) {
+    const { W, H, pose: q } = this, fw = W * q.fw, fh = H * q.fh;
+    cam.setViewOffset(fw, fh, (fw - W) * q.kx - q.sx * fw + x, (fh - H) * q.ky - q.sy * fh + y, w, h);
+    cam.aspect = (this.shape * q.fw) / q.fh;
+    cam.updateProjectionMatrix();
+    cam.updateMatrixWorld();
+  }
   private aim() {
-    const { camera, pose: q, W, H } = this, fw = W * q.fw, fh = H * q.fh;
-    camera.fov = q.fov; camera.aspect = fw / fh;
+    const { camera, pose: q } = this;
+    camera.fov = q.fov;
     camera.position.copy(q.eye); camera.lookAt(q.look);
-    camera.setViewOffset(fw, fh, (fw - W) * q.kx - q.sx * fw, (fh - H) * q.ky - q.sy * fh, W, H);
-    camera.updateProjectionMatrix();
-    camera.updateMatrixWorld();
+    this.crop(camera, 0, 0, this.W, this.H);
     this.lens.focus.value = q.eye.distanceTo(q.look);
     this.lens.ap.value = q.ap;
   }
 
-  private draw(box: Box | null, scale = 1, shadows = true, reflection = true) {
-    const { renderer, main, half: [small, soft], camera, W, H } = this;
+  /** Draws the picture, or only some parts of it. */
+  private draw(parts: Box[] | null, scale = 1, changed: "pieces" | "camera" | "marks" = "pieces") {
+    const { W, H } = this;
     this.aim();
-    this.place();
-    const w = Math.round(W * scale), h = Math.round(H * scale);
-    this.part.value.set(w / W, h / H, (w - 1) / W, (h - 1) / H);
-
-    let cut: [number, number, number, number] | null = null;
-    if (box) {
-      const pad = this.lens.maxR.value * 2 + 10;
-      const x0 = Math.max(0, Math.floor(box.x0 - pad)), y0 = Math.max(0, Math.floor(box.y0 - pad));
-      cut = [x0, y0, Math.min(W, Math.ceil(box.x1 + pad)) - x0, Math.min(H, Math.ceil(box.y1 + pad)) - y0];
-      if (cut[2] <= 0 || cut[3] <= 0) return; // outside the picture
+    if (changed !== "marks") this.support(changed === "pieces");
+    const blurred = this.lens.ap.value > 0.004;
+    this.lens.maxR.value = this.reach * scale;
+    if (!parts) {
+      this.paint(this.sheet(Math.round(W * scale), Math.round(H * scale), blurred), 0, 0, W, H, scale);
+      return;
     }
-    const aim = (t: WebGLRenderTarget, size: number) => {
-      t.viewport.set(0, 0, Math.ceil(w / size), Math.ceil(h / size));
-      t.scissorTest = !!cut;
-      if (cut) t.scissor.set(Math.floor(cut[0] / size), Math.floor(cut[1] / size), Math.ceil(cut[2] / size) + 1, Math.ceil(cut[3] / size) + 1);
-      renderer.setRenderTarget(t);
-    };
-
-    // 1. the pieces as the polished board sees them
-    if (reflection || this.flying) {
-      this.mirrorView(w / W, h / H);
-      for (const o of this.solid) o.visible = false;
-      aim(this.mirror, 2.5);
-      renderer.setClearColor(0, 0);
-      renderer.clear();
-      renderer.render(this.scene, this.mirrorCamera);
-      renderer.setClearColor(WALL.set(this.light.wall), 1);
-      for (const o of this.solid) o.visible = true;
+    // Reflections are soft, and the lens blur needs to see what is around. Parts start and end on even pixels,
+    // so that blurred ones fit the rest of the picture.
+    const soft = Math.ceil(H * 0.022), wide = blurred ? 2 * Math.ceil(this.reach + 4) : 0;
+    const from = (n: number) => Math.max(0, 2 * Math.floor((n - soft) / 2)), to = (n: number, all: number) => Math.min(all, 2 * Math.ceil((n + soft) / 2));
+    for (const b of parts) {
+      const x0 = from(b.x0), y0 = from(b.y0), x1 = to(b.x1, W), y1 = to(b.y1, H);
+      if (x1 <= x0 || y1 <= y0) continue; // outside the picture
+      const l = Math.max(0, x0 - wide), t = Math.max(0, y0 - wide), w = Math.min(W, x1 + wide) - l, h = Math.min(H, y1 + wide) - t;
+      this.paint(this.sheet(roundUp(w, W), roundUp(h, H), blurred), l, t, w, h, 1, [x0, y0, x1 - x0, y1 - y0]);
     }
+  }
 
-    // 2. the scene, 3. its blurred copy, 4. the finished picture
+  /** The pieces as the polished board sees them, and the shadows. Those stay as they are when only the
+   *  camera moves. */
+  private support(shadows: boolean) {
+    const { renderer, mirror } = this;
+    this.mirrorView();
+    this.place(this.sets.cast, this.men);
+    this.show("cast");
+    for (const o of this.solid) o.visible = false;
+    this.slab.visible = true;
+    renderer.setRenderTarget(mirror);
+    renderer.setClearColor(0, 0);
+    renderer.clear();
+    renderer.shadowMap.needsUpdate = shadows;
+    renderer.render(this.scene, this.mirrorCamera);
+    renderer.setClearColor(WALL.set(this.light.wall), 1);
+    for (const o of this.solid) o.visible = true;
+    this.slab.visible = false;
+    this.men.forEach((m, i) => {
+      const { x, y, z } = m.body.position, ground = onBoard(x, z) ? 0 : TABLE_Y;
+      const size = Math.max(0.001, 1 - (y - ground) * 1.1); // the contact shadow shrinks as a piece lifts
+      this.blobs.setMatrixAt(i, M.makeScale(size, 1, size).setPosition(x, ground + 0.004, z));
+    });
+    this.blobs.instanceMatrix.needsUpdate = true;
+  }
+
+  /** Draws one area of the picture (from the bottom left, in pixels) on a sheet and copies it, or the
+   *  part of it in `keep`, onto the canvas. */
+  private paint(sheet: Sheet, x: number, y: number, w: number, h: number, scale: number, keep?: [number, number, number, number]) {
+    const { renderer, partCamera: cam, W, H } = this, { main, half } = sheet, all = w === W && h === H;
+    cam.copy(this.camera, false);
+    this.crop(cam, x, H - y - h, w, h);
+
+    const near = !this.rough, men = all ? this.men : this.men.filter((m) => { const b = this.around([m], false); return b.x0 < x + w && b.x1 > x && b.y0 < y + h && b.y1 > y; });
+    this.place(near ? this.sets.near : this.sets.far, men);
+    this.show(near ? "near" : "far");
+
+    const vw = Math.min(sheet.w, Math.round(w * scale)), vh = Math.min(sheet.h, Math.round(h * scale));
+    const aim = (t: WebGLRenderTarget, size: number) => { t.viewport.set(0, 0, Math.ceil(vw / size), Math.ceil(vh / size)); t.scissor.copy(t.viewport); t.scissorTest = true; renderer.setRenderTarget(t); };
+    this.part.value.set(vw / sheet.w, vh / sheet.h, (vw - 1) / sheet.w, (vh - 1) / sheet.h);
     aim(main, 1);
-    renderer.shadowMap.needsUpdate = shadows; // here, while the board is there to cast one too
-    renderer.render(this.scene, camera);
+    renderer.render(this.scene, cam);
+
     const pass = (m: ShaderMaterial) => { this.quad.material = m; renderer.render(this.quadScene, this.quadCamera); };
-    Object.assign(this.down.uniforms, { tC: { value: main.texture }, tD: { value: main.depthTexture } });
-    this.down.uniforms.px.value.set(1 / W, 1 / H);
-    aim(small, 2); pass(this.down);
-    this.blur.uniforms.tC.value = small.texture;
-    this.blur.uniforms.px.value.set(2 / W, 2 / H);
-    aim(soft, 2); pass(this.blur);
-    const u = this.out.uniforms;
-    u.tC.value = main.texture; u.tB.value = soft.texture; u.tD.value = main.depthTexture; u.gr.value = this.grain;
+    const last = half ? this.out : this.plain;
+    if (half) {
+      Object.assign(this.down.uniforms, { tC: { value: main.texture }, tD: { value: main.depthTexture } });
+      this.down.uniforms.px.value.set(1 / sheet.w, 1 / sheet.h);
+      aim(half[0], 2); pass(this.down);
+      this.blur.uniforms.tC.value = half[0].texture;
+      this.blur.uniforms.px.value.set(2 / sheet.w, 2 / sheet.h);
+      aim(half[1], 2); pass(this.blur);
+      last.uniforms.tB.value = half[1].texture; last.uniforms.tD.value = main.depthTexture;
+    }
+    last.uniforms.tC.value = main.texture; last.uniforms.gr.value = this.grain;
     renderer.setRenderTarget(null);
-    renderer.setViewport(0, 0, W, H);
-    renderer.setScissorTest(!!cut);
-    if (cut) renderer.setScissor(...cut);
-    pass(this.out);
+    renderer.setViewport(x, y, w, h);
+    renderer.setScissorTest(!!keep);
+    if (keep) renderer.setScissor(...keep);
+    pass(last);
     renderer.setScissorTest(false);
   }
 
   /** The camera reflected in the board's surface, with everything below that surface cut away. */
-  private mirrorView(sx: number, sy: number) {
+  private mirrorView() {
     const c = this.mirrorCamera, flip = FLIP;
     c.matrixAutoUpdate = false;
     c.matrixWorldAutoUpdate = false;
     c.projectionMatrix.copy(this.camera.projectionMatrix);
     c.matrixWorld.copy(flip).multiply(this.camera.matrixWorld).multiply(flip);
     c.matrixWorldInverse.copy(c.matrixWorld).invert();
-    this.mirrorMatrix.set(0.5 * sx, 0, 0, 0.5 * sx, 0, 0.5 * sy, 0, 0.5 * sy, 0, 0, 0.5, 0.5, 0, 0, 0, 1).multiply(c.projectionMatrix).multiply(c.matrixWorldInverse);
+    this.mirrorMatrix.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1).multiply(c.projectionMatrix).multiply(c.matrixWorldInverse);
     const plane = new Plane().setFromNormalAndCoplanarPoint(new Vector3(0, 1, 0), new Vector3(0, 0.003, 0)).applyMatrix4(c.matrixWorldInverse);
     const clip = new Vector4(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant), e = c.projectionMatrix.elements;
     clip.multiplyScalar(2 / clip.dot(new Vector4((Math.sign(clip.x) + e[8]) / e[0], (Math.sign(clip.y) + e[9]) / e[5], -1, (1 + e[10]) / e[14])));
@@ -679,6 +837,23 @@ export class BoardScene {
   }
 }
 
+const NOWHERE: Box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+const join = (a: Box, b: Box): Box => ({ x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) });
+const EDGE = new Vector3();
+/** Puts parts that touch into one. */
+function together(list: Box[]) {
+  const out: Box[] = [];
+  for (let b of list) {
+    for (let i = 0; i < out.length; i++) {
+      const o = out[i];
+      if (b.x0 < o.x1 && b.x1 > o.x0 && b.y0 < o.y1 && b.y1 > o.y0) { b = join(b, o); out.splice(i, 1); i = -1; }
+    }
+    out.push(b);
+  }
+  return out;
+}
+/** The side of a sheet for something `n` pixels long. A few sizes only, so that sheets can be used again. */
+const roundUp = (n: number, all: number) => Math.min(all, [256, 384, 576, 832, 1216].find((side) => side >= n) ?? all);
 const SHADOW = Number((globalThis as { SHADOW?: number }).SHADOW ?? 1024); // the dearest part of a picture: 2048 looks the same and costs three times as much
 const onBoard = (x: number, z: number) => Math.abs(x) < 4.75 && Math.abs(z) < 4.75;
 const M = new Matrix4();

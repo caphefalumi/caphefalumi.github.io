@@ -13,12 +13,12 @@ async function shoot({ width, height, view, light, fen, marks, samples = 1, qual
   scene.resize(width, height, 1, 1e9);
   scene.setUp(fen);
   if (marks) scene.setMarks(marks);
-  await scene.look(view);
+  await scene.open(view);
   await drawn();
   if (samples === 1) return canvas.toDataURL("image/png");
 
   // A slower, truer print: many exposures with the sun and the lens moved a little each time.
-  const inner = scene as unknown as { sun: { position: { set(...p: number[]): void } }; draw(b: null): void; pose: { eye: { set(...p: number[]): void }; ap: number; sx: number; sy: number } };
+  const inner = scene as unknown as { sun: { position: { set(...p: number[]): void } }; draw(parts: null): void; pose: { eye: { set(...p: number[]): void }; ap: number; sx: number; sy: number } };
   const gl = canvas.getContext("webgl2")!, px = new Uint8Array(width * height * 4), sum = new Float32Array(width * height * 3);
   const from = { ...DAY, ...light }.sunFrom, lens = view.aperture * 0.42;
   const linear = Float32Array.from({ length: 256 }, (_, i) => (i / 255) ** 2.2);

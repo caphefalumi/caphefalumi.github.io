@@ -18,7 +18,8 @@ Every push to `main` is linted, tested, built and deployed by GitHub Actions.
 - `app/globals.css`: colours, type and layout
 - `components/board/`: the chessboard in the opening
   - `scene.ts` draws it, `table.ts` runs the game, `hero.tsx` is the page around it, `flat-board.tsx` is the board for keyboards, screen readers and devices without 3D
-- `lib/chess/engine.ts`: my 2024 Ruby engine in TypeScript
+- `lib/chess/engine.ts`: my 2024 Ruby engine in TypeScript. It uses the insides of chess.js to be quick, so that version is pinned, and `tests/engine.test.ts` holds it to the answers of a plain copy
+- `app/icon.svg`: the knight in the browser tab. `favicon.ico` and `apple-icon.png` are the same drawing
 
 ## The pictures of the board
 
@@ -27,6 +28,8 @@ Visitors see a still first, then the live board fades in on top of it. The still
 ```bash
 bun run stills
 ```
+
+`scripts/model.mjs` makes `public/board/chess.glb` from the original chess set. It says at the top what it needs.
 
 ## Where the data comes from
 
